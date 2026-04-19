@@ -44,8 +44,12 @@ async def root():
     return FileResponse(os.path.join(frontend_path, "index.html"))
 
 
+@app.get("/profile/{account_id}", include_in_schema=False)
+async def profile_page(account_id: str):
+    return FileResponse(os.path.join(frontend_path, "profile.html"))
+
+
 @app.get("/accounts/{rest:path}", include_in_schema=False)
-@app.get("/profile/{rest:path}", include_in_schema=False)
 @app.get("/session/{rest:path}", include_in_schema=False)
 async def spa_fallback(rest: str = ""):
     return FileResponse(os.path.join(frontend_path, "index.html"))

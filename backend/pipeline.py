@@ -3,27 +3,24 @@ import logging
 import os
 from datetime import datetime
 
-from .config import get_settings
 from .database import SessionLocal
 from .models import LiveSession, Transcript, SessionAnalysis, PsychProfile
-from .transcriber import transcribe_audio, extract_audio
+from .transcriber import transcribe_audio  # audio déjà en mp3, pas besoin d'extract_audio
 from .analyzer import analyze_session, update_psych_profile
+from .config import get_settings
 
 logger = logging.getLogger("streampsy.pipeline")
 settings = get_settings()
 
-RECORDINGS_DIR = os.path.join(os.path.dirname(__file__), "..", "recordings")
 
-
-async def process_session(session_id: str, account_id: str) -> None:
+async def process_session(session_id: str) -> None:
     """
-    Pipeline complet après enregistrement :
-    1. Extraction audio de la vidéo
-    2. Transcription Whisper (Groq)
-    3. Analyse psychologique (Claude)
-    4. Mise à jour du profil cumulatif
+    Analyse à la demande d'une session enregistrée :
+    1. Transcription Whisper via Groq
+    2. Analyse psychologique via Claude
+    3. Mise à jour du profil cumulatif
     """
-    logger.info(f"Début pipeline session {session_id}")
+    logger.info(f"Début analyse session {session_id}")
 
     db = SessionLocal()
     try:
@@ -31,8 +28,14 @@ async def process_session(session_id: str, account_id: str) -> None:
         if not session:
             logger.error(f"Session {session_id} introuvable")
             return
+        if not session.audio_path or not os.path.exists(session.audio_path):
+            logger.error(f"Fichier audio introuvable pour session {session_id}: {session.audio_path}")
+            _mark_status(session_id, "error")
+            return
 
-        # Récupérer le profil existant pour le contexte
+        audio_path = session.audio_path
+        account_id = session.account_id
+
         profile = db.query(PsychProfile).filter(PsychProfile.account_id == account_id).first()
         existing_profile_dict = None
         if profile and profile.sessions_analyzed > 0:
@@ -45,52 +48,45 @@ async def process_session(session_id: str, account_id: str) -> None:
                 "neuroticism": profile.neuroticism,
                 "narrative": profile.narrative,
             }
+
+        session.status = "processing"
+        db.commit()
     finally:
         db.close()
 
-    # Chercher la vidéo locale (si pas encore uploadée sur R2)
-    local_video = os.path.join(RECORDINGS_DIR, f"{session_id}.mp4")
+    # Transcription
     transcript_text = None
+    try:
+        result = await transcribe_audio(audio_path, settings.groq_api_key)
+        transcript_text = result["text"]
+        language = result.get("language", "fr")
+        duration = result.get("duration", 0)
 
-    if settings.groq_api_key and (os.path.exists(local_video) or _has_video(session_id)):
+        db = SessionLocal()
         try:
-            video_path = local_video if os.path.exists(local_video) else None
-            if video_path:
-                audio_path = await extract_audio(video_path)
-                result = await transcribe_audio(audio_path, settings.groq_api_key)
-                transcript_text = result["text"]
-                language = result.get("language", "fr")
-                duration = result.get("duration", 0)
+            transcript = Transcript(
+                session_id=session_id,
+                full_text=transcript_text,
+                language=language,
+                duration_seconds=duration,
+            )
+            db.add(transcript)
+            db.commit()
+            logger.info(f"Transcription sauvegardée ({len(transcript_text)} chars)")
+        finally:
+            db.close()
 
-                # Nettoyer l'audio temporaire
-                if os.path.exists(audio_path):
-                    os.remove(audio_path)
-
-                # Sauvegarder la transcription
-                db = SessionLocal()
-                try:
-                    transcript = Transcript(
-                        session_id=session_id,
-                        full_text=transcript_text,
-                        language=language,
-                        duration_seconds=duration,
-                    )
-                    db.add(transcript)
-                    db.commit()
-                    logger.info(f"Transcription sauvegardée ({len(transcript_text)} chars)")
-                finally:
-                    db.close()
-
-        except Exception as e:
-            logger.error(f"Erreur transcription session {session_id}: {e}")
-            transcript_text = None
-
-    if not transcript_text:
-        logger.warning(f"Pas de transcription pour session {session_id} — analyse impossible")
-        _mark_done(session_id)
+    except Exception as e:
+        logger.error(f"Erreur transcription session {session_id}: {e}")
+        _mark_status(session_id, "error")
         return
 
-    # Analyse psychologique via Claude
+    if not transcript_text or not transcript_text.strip():
+        logger.warning(f"Transcription vide pour session {session_id}")
+        _mark_status(session_id, "error")
+        return
+
+    # Analyse psychologique
     try:
         analysis_data = await analyze_session(transcript_text, existing_profile_dict)
 
@@ -118,29 +114,19 @@ async def process_session(session_id: str, account_id: str) -> None:
         finally:
             db.close()
 
-        # Mise à jour du profil psychologique cumulatif
         await update_psych_profile(account_id, analysis_data)
 
     except Exception as e:
         logger.error(f"Erreur analyse session {session_id}: {e}")
-        _mark_done(session_id, error=True)
+        _mark_status(session_id, "error")
 
 
-def _mark_done(session_id: str, error: bool = False):
+def _mark_status(session_id: str, status: str):
     db = SessionLocal()
     try:
         session = db.query(LiveSession).filter(LiveSession.id == session_id).first()
         if session:
-            session.status = "error" if error else "done"
+            session.status = status
             db.commit()
-    finally:
-        db.close()
-
-
-def _has_video(session_id: str) -> bool:
-    db = SessionLocal()
-    try:
-        session = db.query(LiveSession).filter(LiveSession.id == session_id).first()
-        return session is not None and session.video_url is not None
     finally:
         db.close()

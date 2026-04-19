@@ -5,7 +5,7 @@ from typing import Optional
 from datetime import datetime
 
 from ..database import get_db
-from ..models import Account, PsychProfile
+from ..models import Account, PsychProfile, LiveSession
 
 router = APIRouter(prefix="/api/accounts", tags=["accounts"])
 
@@ -25,6 +25,7 @@ class AccountResponse(BaseModel):
     last_seen_live: Optional[datetime]
     sessions_count: int = 0
     has_profile: bool = False
+    is_live_now: bool = False
 
     class Config:
         from_attributes = True
@@ -35,6 +36,10 @@ def list_accounts(db: Session = Depends(get_db)):
     accounts = db.query(Account).all()
     result = []
     for acc in accounts:
+        is_live = db.query(LiveSession).filter(
+            LiveSession.account_id == acc.id,
+            LiveSession.status == "recording"
+        ).first() is not None
         data = AccountResponse(
             id=acc.id,
             tiktok_username=acc.tiktok_username,
@@ -45,6 +50,7 @@ def list_accounts(db: Session = Depends(get_db)):
             last_seen_live=acc.last_seen_live,
             sessions_count=len(acc.sessions),
             has_profile=acc.psych_profile is not None,
+            is_live_now=is_live,
         )
         result.append(data)
     return result

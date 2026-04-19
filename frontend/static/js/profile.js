@@ -1,10 +1,16 @@
 const API = "";
 const accountId = location.pathname.split("/").pop();
 
-async function api(path) {
-  const r = await fetch(API + path);
-  if (!r.ok) throw new Error(r.statusText);
-  return r.json();
+async function api(path, opts = {}) {
+  const r = await fetch(API + path, {
+    headers: { "Content-Type": "application/json" },
+    ...opts,
+  });
+  if (!r.ok) {
+    const err = await r.json().catch(() => ({ detail: r.statusText }));
+    throw new Error(err.detail || r.statusText);
+  }
+  return r.status === 204 ? null : r.json();
 }
 
 function oceanLabel(key) {
@@ -67,27 +73,80 @@ function renderTriggers(triggers) {
     </div>`).join("");
 }
 
+function statusLabel(status) {
+  return { done: "analysé", processing: "en cours...", recording: "en live", recorded: "audio prêt", error: "erreur" }[status] || status;
+}
+
 function renderSessions(sessions) {
   if (!sessions || sessions.length === 0) return '<p class="text-gray-600 text-sm">Aucun live enregistré.</p>';
   return sessions.map(s => {
     const date = new Date(s.started_at).toLocaleDateString("fr-FR", { day: "2-digit", month: "short", year: "numeric", hour: "2-digit", minute: "2-digit" });
     const dur = s.duration_seconds ? `${Math.round(s.duration_seconds / 60)} min` : "—";
-    const statusColor = { done: "text-green-400", processing: "text-yellow-400", recording: "text-blue-400", error: "text-red-400" }[s.status] || "text-gray-400";
+    const statusColor = { done: "text-green-400", processing: "text-yellow-400 animate-pulse", recording: "text-blue-400", recorded: "text-violet-400", error: "text-red-400" }[s.status] || "text-gray-400";
+    const canAnalyze = s.status === "recorded" || (s.status === "error" && !s.has_analysis);
     return `
-      <div class="bg-gray-800 rounded-lg p-4 mb-3">
+      <div class="bg-gray-800 rounded-lg p-4 mb-3" id="session-${s.id}">
         <div class="flex items-start justify-between mb-2">
           <div class="text-sm text-gray-300">${date}</div>
           <div class="flex items-center gap-2">
-            <span class="text-xs ${statusColor}">${s.status}</span>
+            <span class="text-xs ${statusColor}">${statusLabel(s.status)}</span>
             <span class="text-xs text-gray-600">${dur}</span>
           </div>
         </div>
         ${s.summary ? `<p class="text-sm text-gray-400 mb-2">${s.summary}</p>` : ""}
         ${s.emotion_dominant ? `<span class="text-xs bg-violet-900/30 text-violet-400 px-2 py-0.5 rounded-full">${s.emotion_dominant}</span>` : ""}
         ${s.topics && s.topics.length ? `<div class="flex flex-wrap gap-1 mt-2">${s.topics.map(t => `<span class="text-xs bg-gray-700 text-gray-400 px-2 py-0.5 rounded">${t}</span>`).join("")}</div>` : ""}
-        ${s.video_url ? `<a href="${s.video_url}" target="_blank" class="text-xs text-blue-400 hover:underline mt-2 block">Voir la vidéo →</a>` : ""}
+        <div class="mt-3 flex gap-2">
+          ${canAnalyze ? `
+          <button onclick="analyzeSession('${s.id}', this)"
+            class="flex-1 text-xs px-3 py-1.5 rounded-lg bg-violet-600/20 hover:bg-violet-600/40 text-violet-400 transition">
+            ✦ Analyser ce live
+          </button>` : ""}
+          ${s.status === "recorded" || s.status === "done" ? `
+          <button onclick="togglePlayer('${s.id}', this)"
+            class="text-xs px-3 py-1.5 rounded-lg bg-gray-700 hover:bg-gray-600 text-gray-300 transition">
+            ▶ Écouter
+          </button>` : ""}
+        </div>
+        <div id="player-${s.id}" class="hidden mt-2">
+          <audio controls class="w-full h-8" style="filter: invert(0.9) hue-rotate(180deg);">
+            <source src="/api/sessions/${s.id}/audio" type="audio/mpeg">
+          </audio>
+        </div>
       </div>`;
   }).join("");
+}
+
+function togglePlayer(sessionId, btn) {
+  const player = document.getElementById(`player-${sessionId}`);
+  if (player.classList.contains("hidden")) {
+    player.classList.remove("hidden");
+    btn.textContent = "■ Fermer";
+    btn.className = "text-xs px-3 py-1.5 rounded-lg bg-gray-600 text-gray-300 transition";
+  } else {
+    player.classList.add("hidden");
+    const audio = player.querySelector("audio");
+    audio.pause();
+    btn.textContent = "▶ Écouter";
+    btn.className = "text-xs px-3 py-1.5 rounded-lg bg-gray-700 hover:bg-gray-600 text-gray-300 transition";
+  }
+}
+
+async function analyzeSession(sessionId, btn) {
+  btn.disabled = true;
+  btn.textContent = "Lancement de l'analyse...";
+  btn.className = btn.className.replace("hover:bg-violet-600/40", "").replace("bg-violet-600/20", "bg-violet-600/10");
+  try {
+    await api(`/api/sessions/${sessionId}/analyze`, { method: "POST" });
+    btn.textContent = "Analyse en cours... (rafraîchis dans 1-2 min)";
+    btn.className = "mt-3 text-xs px-3 py-1.5 rounded-lg bg-yellow-900/20 text-yellow-400 w-full cursor-default";
+    // Rafraîchir la page dans 90s pour voir le résultat
+    setTimeout(() => loadProfile(), 90000);
+  } catch (e) {
+    btn.disabled = false;
+    btn.textContent = `Erreur : ${e.message}`;
+    btn.className = "mt-3 text-xs px-3 py-1.5 rounded-lg bg-red-900/20 text-red-400 w-full";
+  }
 }
 
 async function loadProfile() {

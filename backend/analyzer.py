@@ -1,15 +1,19 @@
 import json
 import logging
 from datetime import datetime
+from typing import Optional
 
-import anthropic
+import httpx
 
 from .config import get_settings
 from .database import SessionLocal
-from .models import LiveSession, Transcript, SessionAnalysis, PsychProfile, Account
+from .models import LiveSession, PsychProfile, Account
 
 logger = logging.getLogger("streampsy.analyzer")
 settings = get_settings()
+
+GROQ_API_URL = "https://api.groq.com/openai/v1/chat/completions"
+MODEL = "llama-3.3-70b-versatile"
 
 SYSTEM_PROMPT = """Tu es un psychologue expert en analyse comportementale et profilage psychologique.
 Tu analyses des transcriptions de lives TikTok pour construire des profils psychologiques précis et nuancés.
@@ -22,84 +26,88 @@ Ton cadre d'analyse repose sur :
 - Les valeurs profondes et motivations
 
 Tu es rigoureux, empirique et bienveillant. Tu bases tes analyses uniquement sur ce qui est observable dans le texte.
-Tu exprimes les scores OCEAN entre 0.0 et 1.0, et tu notes ta confiance dans chaque observation.
-Réponds toujours en JSON valide, sans commentaire autour."""
+Tu exprimes les scores OCEAN entre 0.0 et 1.0.
+Réponds UNIQUEMENT avec du JSON valide, sans texte autour, sans balises markdown."""
 
 
-def _get_client() -> anthropic.Anthropic:
-    return anthropic.Anthropic(api_key=settings.anthropic_api_key)
+async def _groq_chat(messages: list[dict], max_tokens: int = 4096) -> str:
+    """Appelle l'API Groq chat completions et retourne le texte de la réponse."""
+    async with httpx.AsyncClient(timeout=120) as client:
+        response = await client.post(
+            GROQ_API_URL,
+            headers={
+                "Authorization": f"Bearer {settings.groq_api_key}",
+                "Content-Type": "application/json",
+            },
+            json={
+                "model": MODEL,
+                "messages": messages,
+                "max_tokens": max_tokens,
+                "temperature": 0.3,
+            },
+        )
+        response.raise_for_status()
+        data = response.json()
+    return data["choices"][0]["message"]["content"]
 
 
-async def analyze_session(transcript_text: str, existing_profile: dict | None = None) -> dict:
+def _parse_json(text: str) -> dict:
+    text = text.strip()
+    if text.startswith("```"):
+        text = text.split("\n", 1)[1].rsplit("```", 1)[0].strip()
+    return json.loads(text)
+
+
+async def analyze_session(transcript_text: str, existing_profile: Optional[dict] = None) -> dict:
     """
     Analyse une transcription de live et retourne un dict avec :
-    - summary, topics, emotion_dominant, emotional_events, key_quotes, ocean_delta
+    summary, topics, emotion_dominant, emotional_events, key_quotes, ocean_delta
     """
-    client = _get_client()
-
     profile_context = ""
     if existing_profile and existing_profile.get("sessions_analyzed", 0) > 0:
         profile_context = f"""
 Profil psychologique existant (construit sur {existing_profile['sessions_analyzed']} live(s) précédents) :
 {json.dumps(existing_profile, ensure_ascii=False, indent=2)}
 
-Prends en compte ce profil pour affiner ton analyse. Indique si tes observations confirment, contredisent ou nuancent le profil existant.
+Prends en compte ce profil pour affiner ton analyse.
 """
 
-    user_prompt = f"""Analyse cette transcription d'un live TikTok et retourne un JSON avec la structure suivante :
+    user_prompt = f"""Analyse cette transcription d'un live TikTok et retourne UNIQUEMENT un JSON avec cette structure :
 
 {{
   "summary": "Résumé du live en 2-3 phrases",
-  "topics": ["sujet1", "sujet2", ...],
+  "topics": ["sujet1", "sujet2"],
   "emotion_dominant": "émotion principale observée",
   "emotional_events": [
-    {{"moment": "description courte", "emotion": "émotion", "intensite": 0.0-1.0}}
+    {{"moment": "description courte", "emotion": "émotion", "intensite": 0.7}}
   ],
   "key_quotes": ["citation révélatrice 1", "citation révélatrice 2"],
   "ocean_delta": {{
-    "openness": -0.1 à +0.1,
-    "conscientiousness": -0.1 à +0.1,
-    "extraversion": -0.1 à +0.1,
-    "agreeableness": -0.1 à +0.1,
-    "neuroticism": -0.1 à +0.1
+    "openness": 0.05,
+    "conscientiousness": -0.03,
+    "extraversion": 0.08,
+    "agreeableness": 0.02,
+    "neuroticism": -0.04
   }},
-  "observations": "Notes supplémentaires sur la psychologie de la personne dans ce live"
+  "observations": "Notes supplémentaires sur la psychologie de la personne"
 }}
 
 {profile_context}
 
 TRANSCRIPTION :
-{transcript_text[:50000]}"""
+{transcript_text[:30000]}"""
 
-    with client.messages.stream(
-        model="claude-opus-4-7",
-        max_tokens=4096,
-        thinking={"type": "adaptive"},
-        system=[{
-            "type": "text",
-            "text": SYSTEM_PROMPT,
-            "cache_control": {"type": "ephemeral"},
-        }],
-        messages=[{"role": "user", "content": user_prompt}],
-    ) as stream:
-        response = stream.get_final_message()
+    text = await _groq_chat([
+        {"role": "system", "content": SYSTEM_PROMPT},
+        {"role": "user", "content": user_prompt},
+    ])
 
-    text = next((b.text for b in response.content if b.type == "text"), "{}")
-    # Nettoyer les balises markdown éventuelles
-    text = text.strip()
-    if text.startswith("```"):
-        text = text.split("\n", 1)[1].rsplit("```", 1)[0].strip()
-
-    return json.loads(text)
+    return _parse_json(text)
 
 
 async def update_psych_profile(account_id: str, session_analysis: dict) -> None:
-    """
-    Met à jour le profil psychologique cumulatif d'un compte après un nouveau live.
-    """
-    client = _get_client()
+    """Met à jour le profil psychologique cumulatif d'un compte après un nouveau live."""
     db = SessionLocal()
-
     try:
         account = db.query(Account).filter(Account.id == account_id).first()
         profile = db.query(PsychProfile).filter(PsychProfile.account_id == account_id).first()
@@ -107,7 +115,6 @@ async def update_psych_profile(account_id: str, session_analysis: dict) -> None:
             profile = PsychProfile(account_id=account_id)
             db.add(profile)
 
-        # Récupérer toutes les analyses précédentes pour construire l'historique
         sessions = (
             db.query(LiveSession)
             .filter(LiveSession.account_id == account_id, LiveSession.status == "done")
@@ -143,7 +150,7 @@ async def update_psych_profile(account_id: str, session_analysis: dict) -> None:
             "vulnerabilities": profile.vulnerabilities or [],
         }
 
-        user_prompt = f"""Sur la base de toutes les données disponibles, génère un profil psychologique complet et mis à jour.
+        user_prompt = f"""Sur la base de toutes les données disponibles, génère un profil psychologique complet mis à jour.
 
 PROFIL ACTUEL ({profile.sessions_analyzed} lives analysés) :
 {json.dumps(current_profile, ensure_ascii=False, indent=2)}
@@ -154,48 +161,34 @@ ANALYSE DU DERNIER LIVE :
 HISTORIQUE DES {len(history_summaries)} DERNIERS LIVES :
 {json.dumps(history_summaries, ensure_ascii=False, indent=2)}
 
-Retourne un JSON avec la structure suivante pour le PROFIL MIS À JOUR :
+Retourne UNIQUEMENT un JSON avec cette structure :
 {{
-  "openness": 0.0-1.0,
-  "conscientiousness": 0.0-1.0,
-  "extraversion": 0.0-1.0,
-  "agreeableness": 0.0-1.0,
-  "neuroticism": 0.0-1.0,
-  "ocean_confidence": 0.0-1.0,
+  "openness": 0.65,
+  "conscientiousness": 0.55,
+  "extraversion": 0.80,
+  "agreeableness": 0.60,
+  "neuroticism": 0.45,
+  "ocean_confidence": 0.40,
   "communication_style": "Description détaillée du style de communication",
   "emotional_patterns": "Description des patterns émotionnels récurrents",
   "core_values": ["valeur1", "valeur2", "valeur3"],
   "triggers": [
-    {{"trigger": "ce qui déclenche", "reaction": "réaction observée", "intensite": 0.0-1.0}}
+    {{"trigger": "ce qui déclenche", "reaction": "réaction observée", "intensite": 0.8}}
   ],
   "manipulation_patterns": ["pattern1", "pattern2"],
-  "interaction_guide": "Guide détaillé : comment lui parler, quoi éviter, comment l'influencer positivement, ses boutons émotionnels",
+  "interaction_guide": "Guide détaillé : comment lui parler, quoi éviter, ses boutons émotionnels",
   "strengths": ["force1", "force2"],
   "vulnerabilities": ["vulnérabilité1", "vulnérabilité2"],
   "narrative": "Synthèse psychologique narrative de 3-5 phrases : qui est cette personne, ce qui la motive, comment elle fonctionne"
 }}"""
 
-        with client.messages.stream(
-            model="claude-opus-4-7",
-            max_tokens=4096,
-            thinking={"type": "adaptive"},
-            system=[{
-                "type": "text",
-                "text": SYSTEM_PROMPT,
-                "cache_control": {"type": "ephemeral"},
-            }],
-            messages=[{"role": "user", "content": user_prompt}],
-        ) as stream:
-            response = stream.get_final_message()
+        text = await _groq_chat([
+            {"role": "system", "content": SYSTEM_PROMPT},
+            {"role": "user", "content": user_prompt},
+        ], max_tokens=4096)
 
-        text = next((b.text for b in response.content if b.type == "text"), "{}")
-        text = text.strip()
-        if text.startswith("```"):
-            text = text.split("\n", 1)[1].rsplit("```", 1)[0].strip()
+        updated = _parse_json(text)
 
-        updated = json.loads(text)
-
-        # Appliquer les mises à jour au profil
         profile.openness = float(updated.get("openness", profile.openness))
         profile.conscientiousness = float(updated.get("conscientiousness", profile.conscientiousness))
         profile.extraversion = float(updated.get("extraversion", profile.extraversion))

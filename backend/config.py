@@ -11,18 +11,8 @@ class Settings(BaseSettings):
     # Database
     database_url: str = "sqlite:///./streampsy.db"
 
-    # Claude API
-    anthropic_api_key: str = ""
-
-    # Groq (Whisper transcription)
+    # Groq (transcription Whisper + analyse LLM)
     groq_api_key: str = ""
-
-    # Cloudflare R2 (stockage vidéo)
-    r2_account_id: str = ""
-    r2_access_key_id: str = ""
-    r2_secret_access_key: str = ""
-    r2_bucket_name: str = "streampsy-videos"
-    r2_public_url: str = ""    # ex: https://pub-xxx.r2.dev
 
     # Monitoring
     monitor_interval_seconds: int = 60    # vérification live toutes les 60s

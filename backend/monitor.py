@@ -7,8 +7,6 @@ from .config import get_settings
 from .database import SessionLocal
 from .models import Account, LiveSession
 from .recorder import check_is_live, record_live
-from .storage import upload_video
-from .pipeline import process_session
 
 logger = logging.getLogger("streampsy.monitor")
 settings = get_settings()
@@ -45,7 +43,6 @@ class MonitorDaemon:
         finally:
             db.close()
 
-        # Vérifier les lives en parallèle
         tasks = [check_is_live(u) for u in usernames]
         results = await asyncio.gather(*tasks, return_exceptions=True)
 
@@ -95,7 +92,7 @@ class MonitorDaemon:
 
     async def _recording_pipeline(self, username: str, session_id: str, stop_event: asyncio.Event):
         try:
-            video_path = await record_live(username, session_id, stop_event)
+            audio_path = await record_live(username, session_id, stop_event)
 
             db = SessionLocal()
             try:
@@ -108,29 +105,17 @@ class MonitorDaemon:
                     delta = (session.ended_at - session.started_at).total_seconds()
                     session.duration_seconds = int(delta)
 
-                if video_path and os.path.exists(video_path):
-                    object_key = f"{username}/{session_id}.mp4"
-                    try:
-                        video_url = upload_video(video_path, object_key)
-                        session.video_url = video_url
-                        session.video_key = object_key
-                        os.remove(video_path)  # supprimer local après upload
-                    except Exception as e:
-                        logger.error(f"Erreur upload vidéo @{username}: {e}")
-                        session.video_url = None
-
-                    session.status = "processing"
+                if audio_path and os.path.exists(audio_path):
+                    session.audio_path = audio_path
+                    session.status = "recorded"
+                    logger.info(f"Audio sauvegardé @{username} : {audio_path}")
                 else:
                     session.status = "error"
+                    logger.warning(f"Pas d'audio pour @{username} session {session_id}")
 
                 db.commit()
-                session_id_final = session.id
-                account_id = session.account_id
             finally:
                 db.close()
-
-            if session.status == "processing":
-                await process_session(session_id_final, account_id)
 
         except Exception as e:
             logger.error(f"Erreur pipeline @{username} session {session_id}: {e}")

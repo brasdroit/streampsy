@@ -25,11 +25,16 @@ function scoreToPercent(v) { return Math.round(Math.max(0, Math.min(1, v)) * 100
 function renderAccountCard(acc) {
   const hasProfile = acc.has_profile;
   const livesCount = acc.sessions_count;
+  const liveNow = acc.is_live_now;
   return `
-    <div class="account-card bg-gray-900 border border-gray-800 rounded-xl p-5 cursor-pointer" onclick="openProfile('${acc.id}')">
+    <div class="account-card bg-gray-900 border ${liveNow ? "border-red-500/60" : "border-gray-800"} rounded-xl p-5 cursor-pointer relative overflow-hidden" onclick="openProfile('${acc.id}')">
+      ${liveNow ? '<div class="absolute inset-0 bg-red-500/5 pointer-events-none"></div>' : ""}
       <div class="flex items-start justify-between mb-3">
         <div>
-          <div class="font-semibold text-white">@${acc.tiktok_username}</div>
+          <div class="font-semibold text-white flex items-center gap-2">
+            @${acc.tiktok_username}
+            ${liveNow ? '<span class="inline-flex items-center gap-1 text-xs font-bold text-red-400 bg-red-500/15 px-2 py-0.5 rounded-full animate-pulse">● EN LIVE</span>' : ""}
+          </div>
           ${acc.display_name !== acc.tiktok_username ? `<div class="text-xs text-gray-500 mt-0.5">${acc.display_name || ""}</div>` : ""}
         </div>
         <div class="flex gap-2 items-center">
@@ -84,6 +89,7 @@ async function loadAccounts() {
   const sessions = await api("/api/sessions/");
   document.getElementById("statSessions").textContent = sessions.length;
   document.getElementById("statProfiles").textContent = accounts.filter(a => a.has_profile).length;
+  scheduleRefresh(accounts);
 }
 
 // Modal add
@@ -125,8 +131,11 @@ document.getElementById("modalAdd").addEventListener("click", (e) => {
     document.getElementById("modalAdd").classList.add("hidden");
 });
 
-// Init
+// Init + Auto-refresh adaptatif
+let _refreshTimer = null;
+function scheduleRefresh(accounts) {
+  if (_refreshTimer) clearTimeout(_refreshTimer);
+  const hasLive = accounts && accounts.some(a => a.is_live_now);
+  _refreshTimer = setTimeout(() => loadAccounts(), hasLive ? 15000 : 30000);
+}
 loadAccounts();
-
-// Auto-refresh toutes les 30s
-setInterval(loadAccounts, 30000);

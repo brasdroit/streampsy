@@ -36,9 +36,8 @@ class LiveSession(Base):
     started_at = Column(DateTime, default=datetime.utcnow)
     ended_at = Column(DateTime, nullable=True)
     duration_seconds = Column(Integer, nullable=True)
-    video_url = Column(String, nullable=True)      # Cloudflare R2 URL
-    video_key = Column(String, nullable=True)      # R2 object key
-    status = Column(String, default="recording")   # recording | processing | done | error
+    audio_path = Column(String, nullable=True)     # chemin local du fichier audio
+    status = Column(String, default="recording")   # recording | recorded | processing | done | error
     viewer_count_peak = Column(Integer, nullable=True)
     title = Column(String, nullable=True)
 
