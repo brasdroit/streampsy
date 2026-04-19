@@ -1,0 +1,66 @@
+<!DOCTYPE html>
+<html lang="fr">
+<head>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1.0">
+  <title>Streampsy</title>
+  <script src="https://cdn.tailwindcss.com"></script>
+  <link rel="stylesheet" href="/static/css/app.css">
+</head>
+<body class="bg-gray-950 text-gray-100 min-h-screen">
+
+  <!-- Nav -->
+  <nav class="border-b border-gray-800 px-6 py-4 flex items-center justify-between">
+    <div class="flex items-center gap-3">
+      <span class="text-2xl font-bold text-violet-400">Streampsy</span>
+      <span class="text-xs text-gray-500 bg-gray-800 px-2 py-0.5 rounded">beta</span>
+    </div>
+    <button id="btnAddAccount"
+      class="bg-violet-600 hover:bg-violet-500 text-white text-sm px-4 py-2 rounded-lg transition">
+      + Ajouter un compte
+    </button>
+  </nav>
+
+  <!-- Main -->
+  <main class="max-w-6xl mx-auto px-6 py-8">
+
+    <!-- Stats bar -->
+    <div id="statsBar" class="grid grid-cols-3 gap-4 mb-8">
+      <div class="bg-gray-900 rounded-xl p-4 border border-gray-800">
+        <div class="text-2xl font-bold text-violet-400" id="statAccounts">—</div>
+        <div class="text-sm text-gray-500 mt-1">Comptes surveillés</div>
+      </div>
+      <div class="bg-gray-900 rounded-xl p-4 border border-gray-800">
+        <div class="text-2xl font-bold text-blue-400" id="statSessions">—</div>
+        <div class="text-sm text-gray-500 mt-1">Lives enregistrés</div>
+      </div>
+      <div class="bg-gray-900 rounded-xl p-4 border border-gray-800">
+        <div class="text-2xl font-bold text-green-400" id="statProfiles">—</div>
+        <div class="text-sm text-gray-500 mt-1">Profils construits</div>
+      </div>
+    </div>
+
+    <!-- Accounts grid -->
+    <h2 class="text-lg font-semibold text-gray-300 mb-4">Comptes en observation</h2>
+    <div id="accountsGrid" class="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-4">
+      <div class="text-gray-600 text-sm col-span-3">Chargement...</div>
+    </div>
+  </main>
+
+  <!-- Modal: ajouter un compte -->
+  <div id="modalAdd" class="hidden fixed inset-0 bg-black/70 flex items-center justify-center z-50">
+    <div class="bg-gray-900 border border-gray-700 rounded-2xl p-6 w-full max-w-md mx-4">
+      <h3 class="text-lg font-semibold mb-4">Ajouter un compte TikTok</h3>
+      <input id="inputUsername" type="text" placeholder="@nomducompte"
+        class="w-full bg-gray-800 border border-gray-700 rounded-lg px-4 py-2 text-white placeholder-gray-500 focus:outline-none focus:border-violet-500 mb-4">
+      <div id="addError" class="text-red-400 text-sm mb-3 hidden"></div>
+      <div class="flex gap-3">
+        <button id="btnCancelAdd" class="flex-1 bg-gray-700 hover:bg-gray-600 text-white py-2 rounded-lg transition text-sm">Annuler</button>
+        <button id="btnConfirmAdd" class="flex-1 bg-violet-600 hover:bg-violet-500 text-white py-2 rounded-lg transition text-sm">Ajouter</button>
+      </div>
+    </div>
+  </div>
+
+  <script src="/static/js/app.js"></script>
+</body>
+</html>
